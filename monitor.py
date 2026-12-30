@@ -24,9 +24,7 @@ from zoneinfo import ZoneInfo
 log = logging.getLogger("monitor")
 
 DATA_FINAL = date(2027, 1, 9)
-DATA_FINAL_CURTA = "09/01"
 URL_BILHETEIRA = "https://bilhetes.ligaportugal.pt/en/tournament/allianz-cup/booking"
-URL_CONTINENTE = "https://feed.continente.pt/liga-portugal"
 
 
 class Estado(str, Enum):
@@ -41,10 +39,6 @@ class Resultado:
     estado: Estado
     url: str
     detalhe: str = ""
-
-
-class PaginaInesperada(RuntimeError):
-    """A página mudou ou não carregou: é diferente de 'ainda não há bilhetes'."""
 
 
 def normalizar(texto: str) -> str:
@@ -76,29 +70,20 @@ def classificar_bilheteira(cartoes: list[dict]) -> Resultado:
     return Resultado("Bilheteira Liga Portugal", Estado.AINDA_NAO, URL_BILHETEIRA)
 
 
-def classificar_continente(texto_calendario: str) -> Resultado:
-    """Recebe o texto do calendário com a fase 'Final' já selecionada."""
-    texto = normalizar(texto_calendario)
-
-    def resultado(estado: Estado) -> Resultado:
-        return Resultado("Continente", estado, URL_CONTINENTE, texto[-300:])
-
-    if "aguarda sorteio" in texto:
-        return resultado(Estado.AINDA_NAO)
-    if DATA_FINAL_CURTA not in texto:
-        raise PaginaInesperada("a fase 'Final' não mostra o jogo de 09/01 nem 'Aguarda sorteio'")
-    if re.search(r"desde ?€|comprar", texto.split(DATA_FINAL_CURTA, 1)[1]):
-        return resultado(Estado.DISPONIVEL)
-    if "esgotado" in texto:
-        return resultado(Estado.ESGOTADO)
-    return resultado(Estado.AINDA_NAO)
-
-
 # ---------------------------------------------------------------- browser
+
+def recusar_cookies(page) -> None:
+    try:
+        page.get_by_role("button", name="Reject all non-essential").click(timeout=8_000)
+    except Exception:
+        log.info("Bilheteira: sem aviso de cookies.")
+
 
 def ver_bilheteira(page) -> Resultado:
     page.goto(URL_BILHETEIRA, wait_until="domcontentloaded")
-    page.get_by_role("heading", name=re.compile("choose your match", re.I)).wait_for()
+    recusar_cookies(page)
+    # por texto e não por 'role': uma janela aberta esconde o resto da árvore de acessibilidade
+    page.get_by_text(re.compile("choose your match", re.I)).first.wait_for()
     seletor = 'a[href*="/allianz-cup/booking/"]'
     try:
         page.locator(seletor).first.wait_for(timeout=10_000)
@@ -110,32 +95,7 @@ def ver_bilheteira(page) -> Resultado:
     return classificar_bilheteira(cartoes)
 
 
-def recusar_cookies(page) -> None:
-    try:
-        page.get_by_role("button", name="Personalizar").click(timeout=8_000)
-        page.get_by_role("button", name="Rejeitar todos").click(timeout=8_000)
-    except Exception:
-        log.info("Continente: sem aviso de cookies.")
-
-
-def ver_continente(page) -> Resultado:
-    page.goto(URL_CONTINENTE, wait_until="domcontentloaded")
-    recusar_cookies(page)
-    page.get_by_role("heading", name="Allianz Cup", exact=True).click()
-    # a lista de fases é a que passa a mostrar 'Meias Finais' / 'Final'
-    fases = page.get_by_role("combobox").filter(has=page.locator("input[readonly]")).first
-    fases.click()
-    page.get_by_role("option", name="Final", exact=True).click()
-    page.wait_for_timeout(3_000)
-    corpo = page.locator("body").inner_text()
-    partes = re.split(r"calend[aá]rio liga portugal", corpo, flags=re.I)
-    if len(partes) < 2:
-        raise PaginaInesperada("não encontrei o calendário")
-    calendario = re.split(r"compre bilhetes para assistir", partes[-1], flags=re.I)[0]
-    return classificar_continente(calendario)
-
-
-FONTES = {"bilheteira": ver_bilheteira, "continente": ver_continente}
+FONTES = {"bilheteira": ver_bilheteira}
 
 
 def verificar() -> tuple[list[Resultado], list[str]]:
